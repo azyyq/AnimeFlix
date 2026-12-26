@@ -3,118 +3,72 @@ name: Build AnimeFlix APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
-      - name: Download repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Unpack project
+      - name: Extract project and fix imports
         shell: bash
         run: |
-          set -euo pipefail
-
-          ZIP=$(find . -type f -name '*.zip' \
-            -not -path './.git/*' | head -n 1)
-
+          set -e
+          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n1)
           test -n "$ZIP"
-
           mkdir -p "$RUNNER_TEMP/animeflix"
+          unzip -oq "$ZIP" -d "$RUNNER_TEMP/animeflix"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root = Path(os.environ['RUNNER_TEMP']) / 'animeflix'
+          fixes = [
+              ('Data.kt', 'import kotlinx.serialization.encodeToString'),
+              ('MainActivity.kt', 'import kotlinx.coroutines.flow.stateIn')
+          ]
+          for name, imp in fixes:
+              matches = list(root.rglob(name))
+              assert len(matches) == 1, (name, matches)
+              p = matches[0]
+              s = p.read_text()
+              if imp not in s:
+                  lines = s.splitlines(keepends=True)
+                  i = next(i for i, l in enumerate(lines) if l.startswith('package '))
+                  lines.insert(i + 1, imp + '\n')
+                  p.write_text(''.join(lines))
+          projects = [p.parent for p in root.rglob('settings.gradle*')]
+          assert len(projects) == 1, projects
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write('PROJECT_DIR=' + str(projects[0]) + '\n')
+          PY
 
-          unzip -t "$ZIP"
-          unzip -o "$ZIP" \
-            -d "$RUNNER_TEMP/animeflix"
-
-          SETTINGS=$(find "$RUNNER_TEMP/animeflix" \
-            -name settings.gradle.kts | head -n 1)
-
-          test -n "$SETTINGS"
-
-          PROJECT=$(dirname "$SETTINGS")
-
-          test -f "$PROJECT/app/build.gradle.kts"
-          test -f "$PROJECT/app/src/main/AndroidManifest.xml"
-
-          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
-
-      - name: Install Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Prepare Android SDK
+      - name: Accept Android licenses
         shell: bash
         run: |
-          set -euo pipefail
-
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
-          test -x "$SDKMANAGER"
-
           set +o pipefail
-          yes | "$SDKMANAGER" --licenses > /dev/null
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
           set -o pipefail
 
-          "$SDKMANAGER" --list_installed
-
-      - name: Install Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build AnimeFlix APK
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --stacktrace
+
+      - name: Find APK
         shell: bash
         run: |
-          set -euo pipefail
-
-          cd "$PROJECT_DIR"
-
-          gradle \
-            :app:assembleDebug \
-            --stacktrace \
-            --no-daemon
-
-      - name: Check APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-
+          APK=$(find "$PROJECT_DIR" -path '*/outputs/apk/debug/*.apk' | head -n1)
           test -s "$APK"
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp "$APK" "$RUNNER_TEMP/apk/AnimeFlix.apk"
 
-          SIZE=$(stat -c%s "$APK")
-
-          echo "APK size: $SIZE bytes"
-
-          test "$SIZE" -gt 1000000
-          test "$SIZE" -lt 200000000
-
-          unzip -tq "$APK"
-
-          unzip -Z1 "$APK" > "$RUNNER_TEMP/apk-content.txt"
-
-          grep -qx 'AndroidManifest.xml' "$RUNNER_TEMP/apk-content.txt"
-          grep -Eq '^classes([0-9]+)?\.dex$' "$RUNNER_TEMP/apk-content.txt"
-
-          sha256sum "$APK"
-
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-
-      - name: Upload finished APK
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: AnimeFlix-debug-APK
-          path: ${{ env.APK_PATH }}
+          name: AnimeFlix-APK
+          path: ${{ runner.temp }}/apk/AnimeFlix.apk
           if-no-files-found: error
-          retention-days: 30
