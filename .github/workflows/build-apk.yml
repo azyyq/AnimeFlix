@@ -25,7 +25,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Extract project
-        run: unzip AnimeFlix_AutoBuild.zip -d project
+        run: unzip -o AnimeFlix_AutoBuild.zip -d project
 
       - name: Build APK
         run: gradle -p project assembleDebug
