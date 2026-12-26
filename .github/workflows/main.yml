@@ -3,27 +3,48 @@ name: Build AnimeFlix APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout
+      - name: Download repository
         uses: actions/checkout@v4
 
       - name: Unpack project
         shell: bash
         run: |
-          set -e
-          ZIP=$(find . -maxdepth 2 -name '*.zip' | head -n 1)
+          set -euo pipefail
+
+          ZIP=$(find . -type f -name '*.zip' \
+            -not -path './.git/*' | head -n 1)
+
           test -n "$ZIP"
-          mkdir -p /tmp/animeflix
-          unzip -o "$ZIP" -d /tmp/animeflix
-          PROJECT=$(find /tmp/animeflix -name settings.gradle.kts | head -n 1)
-          test -n "$PROJECT"
-          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
+
+          mkdir -p "$RUNNER_TEMP/animeflix"
+
+          unzip -t "$ZIP"
+          unzip -o "$ZIP" \
+            -d "$RUNNER_TEMP/animeflix"
+
+          SETTINGS=$(find "$RUNNER_TEMP/animeflix" \
+            -name settings.gradle.kts | head -n 1)
+
+          test -n "$SETTINGS"
+
+          PROJECT=$(dirname "$SETTINGS")
+
+          test -f "$PROJECT/app/build.gradle.kts"
+          test -f "$PROJECT/app/src/main/AndroidManifest.xml"
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -31,30 +52,69 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          test -x "$SDKMANAGER"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          set -o pipefail
+
+          "$SDKMANAGER" --list_installed
 
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+      - name: Build AnimeFlix APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           cd "$PROJECT_DIR"
-          gradle :app:assembleDebug --stacktrace
+
+          gradle \
+            :app:assembleDebug \
+            --stacktrace \
+            --no-daemon
 
       - name: Check APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
           test -s "$APK"
-          test $(stat -c%s "$APK") -gt 1000000
+
+          SIZE=$(stat -c%s "$APK")
+
+          echo "APK size: $SIZE bytes"
+
+          test "$SIZE" -gt 1000000
+          test "$SIZE" -lt 200000000
+
           unzip -tq "$APK"
+
+          unzip -Z1 "$APK" > "$RUNNER_TEMP/apk-content.txt"
+
+          grep -qx 'AndroidManifest.xml' "$RUNNER_TEMP/apk-content.txt"
+          grep -Eq '^classes([0-9]+)?\.dex$' "$RUNNER_TEMP/apk-content.txt"
+
+          sha256sum "$APK"
+
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
-      - name: Upload APK
+      - name: Upload finished APK
         uses: actions/upload-artifact@v4
         with:
-          name: AnimeFlix-APK
+          name: AnimeFlix-debug-APK
           path: ${{ env.APK_PATH }}
           if-no-files-found: error
+          retention-days: 30
