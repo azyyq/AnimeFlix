@@ -1,0 +1,60 @@
+name: Build AnimeFlix APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unpack project
+        shell: bash
+        run: |
+          set -e
+          ZIP=$(find . -maxdepth 2 -name '*.zip' | head -n 1)
+          test -n "$ZIP"
+          mkdir -p /tmp/animeflix
+          unzip -o "$ZIP" -d /tmp/animeflix
+          PROJECT=$(find /tmp/animeflix -name settings.gradle.kts | head -n 1)
+          test -n "$PROJECT"
+          echo "PROJECT_DIR=$(dirname "$PROJECT")" >> "$GITHUB_ENV"
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: |
+          cd "$PROJECT_DIR"
+          gradle :app:assembleDebug --stacktrace
+
+      - name: Check APK
+        run: |
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          test $(stat -c%s "$APK") -gt 1000000
+          unzip -tq "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlix-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
