@@ -1,0 +1,93 @@
+name: Build AnimeFlix APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**.zip'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Unpack Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' archives < <(find . -type f -iname '*.zip' -not -path './.git/*' -print0)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "Expected exactly one project ZIP, found ${#archives[@]}" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/animeflix-source"
+          unzip -t "${archives[0]}"
+          unzip -q "${archives[0]}" -d "$RUNNER_TEMP/animeflix-source"
+          mapfile -d '' projects < <(find "$RUNNER_TEMP/animeflix-source" -type f -name settings.gradle.kts -print0)
+          if [ "${#projects[@]}" -ne 1 ]; then
+            echo "Expected exactly one Android project, found ${#projects[@]}" >&2
+            exit 1
+          fi
+          project=$(dirname "${projects[0]}")
+          test -f "$project/app/build.gradle.kts"
+          test -f "$project/app/src/main/AndroidManifest.xml"
+          echo "PROJECT_DIR=$project" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew --no-daemon :app:assembleDebug
+          else
+            gradle --no-daemon :app:assembleDebug
+          fi
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          size=$(stat -c%s "$apk")
+          echo "APK size: $size bytes"
+          test "$size" -gt 1000000
+          test "$size" -lt 200000000
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-files.txt"
+          grep -qx 'AndroidManifest.xml' "$RUNNER_TEMP/apk-files.txt"
+          grep -Eq '^classes([0-9]+)?\.dex$' "$RUNNER_TEMP/apk-files.txt"
+          sha256sum "$apk"
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnimeFlix-debug-APK
+          path: ${{ env.APK_PATH }}
+          if-no-files-found: error
+          retention-days: 30
