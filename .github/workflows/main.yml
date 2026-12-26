@@ -24,6 +24,12 @@ jobs:
           from pathlib import Path
           import os
           root = Path(os.environ['RUNNER_TEMP']) / 'animeflix'
+          player_files = list(root.rglob('Player.kt'))
+          assert len(player_files) == 1, player_files
+          player = player_files[0]
+          ps = player.read_text()
+          ps = '\n'.join(line for line in ps.splitlines() if 'UnstableApi' not in line) + '\n'
+          player.write_text(ps)
           fixes = [
               ('Data.kt', 'import kotlinx.serialization.encodeToString'),
               ('MainActivity.kt', 'import kotlinx.coroutines.flow.stateIn')
